@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "eva-buddy",
-  "version": "1.9.2",
-  "description": "EVA admin quality-of-life: env color stripe, dark mode, module switcher, hover-QR, JSON/API tools, and order & consumer helpers.",
+  "version": "1.10.1",
+  "description": "EVA admin quality-of-life: env stripe, dark mode, module switcher, API tools, roles compare & filters, CSV price upload, and more.",
   "icons": {
     "16": "icon-16.png",
     "32": "icon-32.png",
@@ -58,6 +58,8 @@
         "roles-rights.js",
         "roles-compare.js",
         "products.js",
+        "incoming-shipments.js",
+        "pickups.js",
         "price-csv.js",
         "bridge.js"
       ],

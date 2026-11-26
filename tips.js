@@ -111,7 +111,7 @@
       const svg = window.EvaQr.toSvg(product.barcode, { ecc: 1, border: 2 });
       tip.innerHTML =
         '<div class="eva-qr-img">' + svg + "</div>" +
-        '<div class="eva-qr-ean">' + product.barcode + "</div>";
+        '<div class="eva-qr-ean">' + escapeHtml(product.barcode) + "</div>";
     }
     tip.style.display = "block";
     positionTip(clientX, clientY);

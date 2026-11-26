@@ -139,10 +139,16 @@
   // -----------------------------------------------------------
   // Page-jump: open the same path in another env / toggle Beyond
   // -----------------------------------------------------------
+  const ENV_NAMES = { test: "Test", acc: "Acceptance", prod: "Production" };
   jumperEl.querySelectorAll("button[data-jump-env]").forEach((b) => {
-    b.classList.toggle("current", b.dataset.jumpEnv === currentEnv);
+    const isCurrent = b.dataset.jumpEnv === currentEnv;
+    b.classList.toggle("current", isCurrent);
+    b.dataset.tip = isCurrent
+      ? ENV_NAMES[b.dataset.jumpEnv] + " (current)"
+      : "Open in " + ENV_NAMES[b.dataset.jumpEnv];
   });
   beyondBtnEl.classList.toggle("beyond-on", isBeyond);
+  beyondBtnEl.dataset.tip = isBeyond ? "Beyond (on) — switch back" : "Open in Beyond";
 
   const navigateTab = (newUrl, { newTab = false } = {}) => {
     if (newTab) {

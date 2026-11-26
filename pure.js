@@ -202,8 +202,145 @@
     return h + "h " + (m % 60) + "m";
   };
 
+  // -------- Incoming-shipment bulk receive --------
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  // Number of complete days by which an absolute deadline has passed.
+  // Future deadlines are negative; missing/invalid values are not selectable.
+  const deadlineAgeDays = (deadline, nowMs) => {
+    const deadlineMs = Date.parse(String(deadline || ""));
+    const now = nowMs == null ? Date.now() : Number(nowMs);
+    if (!Number.isFinite(deadlineMs) || !Number.isFinite(now)) return null;
+    return Math.floor((now - deadlineMs) / DAY_MS);
+  };
+
+  const isTaskOldEnough = (task, thresholdDays, nowMs) => {
+    const age = deadlineAgeDays(task && task.Deadline, nowMs);
+    return age != null && age >= Math.max(0, Number(thresholdDays) || 0);
+  };
+
+  // Keep selection deterministic and enforce EVA Buddy's hard safety cap.
+  const capTaskIds = (ids, max) => {
+    const limit = Math.max(0, Number(max) || 0);
+    const out = [];
+    const seen = new Set();
+    for (const id of ids || []) {
+      const value = String(id || "");
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      out.push(value);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  // -------- Reservation pickups (Tasks → Pickups) --------
+
+  // Flatten a StartReservationPickupTask response into display sections in the
+  // order the Tasks app uses. Empty sections are dropped.
+  const PICKUP_SECTIONS = [
+    ["ReservedLines", "ready", "Ready for pickup"],
+    ["ReceivedLines", "received", "Received, not yet reserved"],
+    ["ShippedLines", "shipped", "Shipped, not yet received"],
+    ["OrderedLines", "ordered", "Ordered"],
+    ["CompletedLines", "completed", "Already picked up"],
+  ];
+  const firstNum = (...vals) => {
+    for (const v of vals) if (typeof v === "number" && Number.isFinite(v)) return v;
+    return null;
+  };
+  const pickupLineSections = (start) => {
+    const out = [];
+    if (!start || typeof start !== "object") return out;
+    for (const [field, key, title] of PICKUP_SECTIONS) {
+      const groups = Array.isArray(start[field]) ? start[field] : [];
+      const lines = [];
+      for (const group of groups) {
+        for (const line of (group && Array.isArray(group.Lines)) ? group.Lines : []) {
+          if (!line) continue;
+          const product = line.Product || {};
+          let note = "";
+          if (key === "ready" && group.PackageNumber != null && group.TotalPackagesInShipment) {
+            note = "Package " + group.PackageNumber + " of " + group.TotalPackagesInShipment;
+          } else if (key === "shipped" && group.ExpectedDeliveryDate) {
+            note = { expected: group.ExpectedDeliveryDate };
+          } else if (key === "ordered") {
+            const ou = group.FulfillingOrganizationUnit || line.FulfillingOrganizationUnit;
+            if (ou && ou.Name) note = "Shipping from " + ou.Name;
+          } else if (key === "completed" && group.PickedUpAt) {
+            note = { pickedUp: group.PickedUpAt };
+          }
+          lines.push({
+            orderLineId: line.OrderLineID != null ? String(line.OrderLineID) : "",
+            name: String(product.DisplayValue || product.Name || line.OrderLineID || "Unknown product"),
+            sku: String(product.BackendID || product.CustomID || ""),
+            qty: key === "ready"
+              ? firstNum(line.QuantityReserved, line.QuantityToShip, line.QuantityShipped)
+              : firstNum(line.QuantityToShip, line.QuantityShipped, line.QuantityReserved),
+            note,
+          });
+        }
+      }
+      if (lines.length) out.push({ key, title, lines });
+    }
+    return out;
+  };
+
+  // ParseBarcode → { type, code, orderId }. The verification code lives
+  // somewhere under Data / Actions[].Parameters depending on the handler, so
+  // search for it rather than hard-coding one path.
+  const findVerificationCode = (resp) => {
+    const out = { type: resp && resp.Type ? String(resp.Type) : null, code: null, orderId: null };
+    const seen = new Set();
+    const walk = (node, depth) => {
+      if (!node || typeof node !== "object" || depth > 6 || seen.has(node)) return;
+      seen.add(node);
+      for (const k of Object.keys(node)) {
+        const v = node[k];
+        if (out.code == null && /^verificationcode$/i.test(k) && (typeof v === "string" || typeof v === "number") && String(v).trim()) {
+          out.code = String(v).trim();
+        } else if (out.orderId == null && /^orderid$/i.test(k) && (typeof v === "string" || typeof v === "number") && String(v).trim()) {
+          out.orderId = String(v).trim();
+        } else if (v && typeof v === "object") {
+          walk(v, depth + 1);
+        }
+      }
+    };
+    walk(resp, 0);
+    // An OrderID on an unrelated barcode type (e.g. a product) means nothing.
+    if (!out.code && !/verify|order/i.test(out.type || "")) out.orderId = null;
+    return out;
+  };
+
+  // Human "Expires in" text for a deadline: { text, overdue } or null.
+  const describeDeadline = (deadline, nowMs) => {
+    const ms = Date.parse(String(deadline || ""));
+    const now = nowMs == null ? Date.now() : Number(nowMs);
+    if (!Number.isFinite(ms) || !Number.isFinite(now)) return null;
+    const diff = ms - now;
+    const abs = Math.abs(diff);
+    const HOUR = 60 * 60 * 1000;
+    let amount;
+    if (abs >= DAY_MS) {
+      const d = Math.floor(abs / DAY_MS);
+      amount = d + (d === 1 ? " day" : " days");
+    } else if (abs >= HOUR) {
+      const h = Math.floor(abs / HOUR);
+      amount = h + (h === 1 ? " hour" : " hours");
+    } else {
+      const m = Math.max(1, Math.floor(abs / 60000));
+      amount = m + (m === 1 ? " minute" : " minutes");
+    }
+    return diff >= 0
+      ? { text: "in " + amount, overdue: false }
+      : { text: amount + " ago", overdue: true };
+  };
+
   return {
     escapeHtml,
+    pickupLineSections,
+    findVerificationCode,
+    describeDeadline,
     parsePriceCsv,
     pickCol,
     normaliseDate,
@@ -213,5 +350,8 @@
     orderObjectIsReturnFlagged,
     detectSearchTerm,
     formatDuration,
+    deadlineAgeDays,
+    isTaskOldEnough,
+    capTaskIds,
   };
 });

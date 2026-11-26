@@ -13,17 +13,15 @@
 
   function findUserBackendId(data, userId) {
     const seen = new WeakSet();
-    let fallback = null;
     const walk = (node, depth) => {
       if (!node || typeof node !== "object" || depth > 6 || seen.has(node)) return null;
       seen.add(node);
       if (!Array.isArray(node)) {
         const beKey = BACKEND_ID_KEYS.find((k) => node[k] != null);
         if (beKey) {
-          // Prefer the object whose ID matches the URL's consumer ID.
+          // Only accept the object whose ID matches the URL's consumer ID.
           const idKey = USER_ID_KEYS.find((k) => node[k] != null);
           if (idKey && String(node[idKey]) === userId) return node[beKey];
-          if (fallback == null) fallback = node[beKey];
         }
       }
       const keys = Array.isArray(node) ? node.map((_, i) => i) : Object.keys(node);
@@ -34,7 +32,7 @@
       return null;
     };
     const matched = walk(data, 0);
-    return matched != null ? matched : fallback;
+    return matched;
   }
 
   function getBackendIdFromCaptures(userId) {
@@ -64,14 +62,17 @@
       (d) => d.className === "flex flex-col gap-5 w-full"
     );
     if (!list) return;
-    if (list.querySelector('[data-eva-buddy="backend-id-row"]')) return;
-
+    const existing = list.querySelector('[data-eva-buddy="backend-id-row"]');
     const value = getBackendIdFromCaptures(userId);
+    if (existing && existing.dataset.consumerId === userId && existing.dataset.backendId === value) return;
+    if (existing) existing.remove();
     if (value == null) return;
 
     const row = document.createElement("div");
     row.className = "sm:grid sm:grid-cols-3 sm:gap-5 leading-none box-border";
     row.setAttribute("data-eva-buddy", "backend-id-row");
+    row.dataset.consumerId = userId;
+    row.dataset.backendId = value;
     row.innerHTML =
       '<div class="font-semibold text-wrap break-words box-border">' +
         '<span class="text-primary text-base font-semibold">Backend ID</span>' +

@@ -46,11 +46,12 @@
   const findAdjustmentIdForButton = (btn) => {
     let p = btn;
     for (let i = 0; i < 12 && p; i++) {
-      const link = p.querySelector && p.querySelector('a[href*="/adjustments/"]');
-      if (link) {
-        const m = link.getAttribute("href").match(ADJUSTMENT_URL_RE);
-        if (m) return m[1];
-      }
+      const links = p.querySelectorAll ? Array.from(p.querySelectorAll('a[href*="/adjustments/"]')) : [];
+      const ids = new Set(links.map((link) =>
+        (link.getAttribute("href").match(ADJUSTMENT_URL_RE) || [])[1]
+      ).filter(Boolean));
+      if (ids.size === 1) return ids.values().next().value;
+      if (ids.size > 1) break; // A shared container cannot identify this button's adjustment.
       const dataId = (p.dataset && (p.dataset.adjustmentId || p.dataset.id)) || "";
       if (/^\d{8,}$/.test(dataId)) return dataId;
       p = p.parentElement;
@@ -87,34 +88,13 @@
       ours.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        // Resolve the target adjustment at click time. Prefer the captured
-        // ListPriceListManualInputAdjustments filter (matches the adjustment
-        // the user has open right now); fall back to the DOM-walked id.
-        const detected = findActiveAdjustmentId() || adjId;
+        // Bind the upload to this button's adjustment, never a prior API capture.
+        const detected = findAdjustmentIdForButton(evaBtn);
+        if (!detected) return;
         openPriceCsvModal(detected);
       });
       evaBtn.parentElement.insertBefore(ours, evaBtn.nextSibling);
     });
-  };
-
-  // The page itself fires ListPriceListManualInputAdjustments when an
-  // adjustment is expanded, with PriceListAdjustmentID in the request filter.
-  // That's the most reliable source of truth for "which adjustment is this
-  // user currently looking at" — more reliable than walking the DOM. We read
-  // it straight off the latest capture (newest-first ordering).
-  const findActiveAdjustmentId = () => {
-    for (const cap of EB.captures) {
-      if (cap.endpoint !== "ListPriceListManualInputAdjustments") continue;
-      if (!cap.requestBody) continue;
-      let body;
-      try { body = JSON.parse(cap.requestBody); } catch (_) { continue; }
-      const pc = body && body.PageConfig;
-      // EVA's filter object is sometimes "Filter", sometimes "Filters" — try both.
-      const f = pc && (pc.Filter || pc.Filters);
-      const id = f && f.PriceListAdjustmentID;
-      if (id) return String(id);
-    }
-    return null;
   };
 
   // -------- Push (bulk) configuration --------
@@ -268,6 +248,8 @@
 
     const state = {
       defaultAdjId,
+      pricelistId: (location.pathname.match(PRICELIST_PATH_RE) || [])[1],
+      route: location.pathname,
       rows: [],
       header: [],
       successCount: 0,
@@ -277,7 +259,7 @@
       processedCount: 0,
     };
 
-    const close = () => overlay.remove();
+    const close = () => { state.cancelled = true; overlay.remove(); };
     $(".eva-csv-close").addEventListener("click", close);
     overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
 
@@ -424,6 +406,11 @@
     $(".step-done").hidden = false;
   };
 
+  const uploadStopped = (state, overlay) => {
+    if (!overlay.isConnected || location.pathname !== state.route) state.cancelled = true;
+    return state.cancelled;
+  };
+
   // -------- Push path (bulk, chunked) --------
   // pre-validates every row → drops invalid ones into state.errors → chunks
   // valid entries into PRICE_PUSH_CHUNK_SIZE batches → fires one
@@ -459,12 +446,12 @@
     const totalChunks = Math.max(1, Math.ceil(valids.length / chunkSize));
     let chunkIdx = 0;
     for (let start = 0; start < valids.length; start += chunkSize) {
-      if (state.cancelled) break;
+      if (uploadStopped(state, overlay)) break;
       while (state.paused) {
         await new Promise((r) => setTimeout(r, 200));
-        if (state.cancelled) break;
+        if (uploadStopped(state, overlay)) break;
       }
-      if (state.cancelled) break;
+      if (uploadStopped(state, overlay)) break;
 
       chunkIdx++;
       const slice   = valids.slice(start, start + chunkSize);
@@ -526,15 +513,15 @@
     );
 
     for (let i = 0; i < total; i++) {
-      if (state.cancelled) break;
+      if (uploadStopped(state, overlay)) break;
       while (state.paused) {
         await new Promise((r) => setTimeout(r, 200));
-        if (state.cancelled) break;
+        if (uploadStopped(state, overlay)) break;
       }
-      if (state.cancelled) break;
+      if (uploadStopped(state, overlay)) break;
 
       const row = state.rows[i];
-      const targetAdjId = findActiveAdjustmentId() || state.defaultAdjId;
+      const targetAdjId = state.defaultAdjId;
       const built = buildAdjBody(row, targetAdjId);
       if (built.error) {
         state.errors.push({ rowNum: i + 2, msg: built.error, data: row, retryRows: [row] });
@@ -575,9 +562,8 @@
     const progText = $(".eva-csv-progress-text");
     progText.textContent = "Resolving pricelist…";
 
-    const plMatch = location.pathname.match(PRICELIST_PATH_RE);
-    const pricelistId = plMatch ? plMatch[1] : null;
-    const adjustmentInternalId = findActiveAdjustmentId() || state.defaultAdjId;
+    const pricelistId = state.pricelistId;
+    const adjustmentInternalId = state.defaultAdjId;
 
     let meta = null;
     let componentBackendID = null;
@@ -586,6 +572,7 @@
       componentBackendID = await fetchAdjustmentBackendID(pricelistId, adjustmentInternalId);
     }
 
+    if (uploadStopped(state, overlay)) return;
     if (meta && componentBackendID) {
       await runPushUpload(state, overlay, meta, componentBackendID);
     } else {

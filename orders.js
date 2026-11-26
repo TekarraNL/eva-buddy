@@ -73,8 +73,10 @@
       const ep = (cap.endpoint || "").toLowerCase();
       // Definitive endpoint: any items in this response == this order has returns
       if (ep === "getreturnordersfororder") {
-        if (responseHasAnyArrayItem(cap.data)) return true;
-        continue;
+        let request;
+        try { request = JSON.parse(cap.requestBody); } catch (_) { continue; }
+        if (!request || String(request.OrderID) !== orderId) continue;
+        return responseHasAnyArrayItem(cap.data);
       }
       if (!ep.includes("order")) continue;
       const order = findOrderById(cap.data, orderId, 0, new WeakSet());

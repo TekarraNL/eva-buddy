@@ -132,3 +132,63 @@ test("formatDuration formats seconds, minutes, hours", () => {
   assert.equal(P.formatDuration(125), "2m 5s");
   assert.equal(P.formatDuration(3700), "1h 1m");
 });
+
+// -------- Incoming-shipment selection --------
+test("deadlineAgeDays uses absolute deadlines and complete overdue days", () => {
+  const now = Date.parse("2026-10-02T12:00:00Z");
+  assert.equal(P.deadlineAgeDays("2026-09-18T12:00:00Z", now), 14);
+  assert.equal(P.deadlineAgeDays("2026-09-18T12:00:01Z", now), 13);
+  assert.equal(P.deadlineAgeDays("2026-10-03T12:00:00Z", now), -1);
+  assert.equal(P.deadlineAgeDays("not-a-date", now), null);
+});
+
+test("incoming task age matching honors the threshold", () => {
+  const now = Date.parse("2026-10-02T12:00:00Z");
+  assert.equal(P.isTaskOldEnough({ Deadline: "2026-09-18T12:00:00Z" }, 14, now), true);
+  assert.equal(P.isTaskOldEnough({ Deadline: "2026-09-19T12:00:00Z" }, 14, now), false);
+  assert.equal(P.isTaskOldEnough({}, 14, now), false);
+});
+
+test("capTaskIds deduplicates and enforces the bulk limit", () => {
+  assert.deepEqual(P.capTaskIds([1, "1", 2, 3], 2), ["1", "2"]);
+  assert.equal(P.capTaskIds(Array.from({ length: 60 }, (_, i) => i + 1), 50).length, 50);
+});
+
+// -------- Reservation pickups --------
+test("pickupLineSections orders sections like the Tasks app and drops empty ones", () => {
+  const start = {
+    OrderID: "1",
+    ReservedLines: [{ IsTaskReserved: true, PackageNumber: 1, TotalPackagesInShipment: 2,
+      Lines: [{ OrderLineID: "11", QuantityReserved: 1, QuantityToShip: 2, Product: { DisplayValue: "Bra", BackendID: "SKU1" } }] }],
+    ReceivedLines: [],
+    ShippedLines: [{ ExpectedDeliveryDate: "2026-12-01T00:00:00Z", ShipmentID: "9", Lines: [{ OrderLineID: "12", QuantityToShip: 1, Product: { Name: "Slip" } }] }],
+    OrderedLines: [{ FulfillingOrganizationUnit: { Name: "DC" }, Lines: [{ OrderLineID: "13", QuantityToShip: 3, Product: {} }] }],
+  };
+  const s = P.pickupLineSections(start);
+  assert.deepEqual(s.map((x) => x.key), ["ready", "shipped", "ordered"]);
+  assert.equal(s[0].lines[0].qty, 1);
+  assert.equal(s[0].lines[0].sku, "SKU1");
+  assert.equal(s[0].lines[0].note, "Package 1 of 2");
+  assert.deepEqual(s[1].lines[0].note, { expected: "2026-12-01T00:00:00Z" });
+  assert.equal(s[2].lines[0].note, "Shipping from DC");
+  assert.equal(s[2].lines[0].name, "13");
+  assert.deepEqual(P.pickupLineSections(null), []);
+});
+
+test("findVerificationCode digs the code and order out of ParseBarcode", () => {
+  assert.deepEqual(
+    P.findVerificationCode({ Type: "VERIFYCUSTOMER", Data: { OrderID: 42, VerificationCode: "ABC123" } }),
+    { type: "VERIFYCUSTOMER", code: "ABC123", orderId: "42" });
+  assert.deepEqual(
+    P.findVerificationCode({ Type: "VERIFYCUSTOMER", Actions: [{ Parameters: { VerificationCode: "X1" } }] }).code, "X1");
+  assert.equal(P.findVerificationCode({ Type: "PRODUCT_BARCODE", Data: { OrderID: 5 } }).orderId, null);
+  assert.equal(P.findVerificationCode(null).code, null);
+});
+
+test("describeDeadline gives expires-in text and overdue flag", () => {
+  const now = Date.parse("2026-10-02T12:00:00Z");
+  assert.deepEqual(P.describeDeadline("2026-10-04T13:00:00Z", now), { text: "in 2 days", overdue: false });
+  assert.deepEqual(P.describeDeadline("2026-10-02T15:30:00Z", now), { text: "in 3 hours", overdue: false });
+  assert.deepEqual(P.describeDeadline("2026-10-01T12:00:00Z", now), { text: "1 day ago", overdue: true });
+  assert.equal(P.describeDeadline(null, now), null);
+});

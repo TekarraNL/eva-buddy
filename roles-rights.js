@@ -4,8 +4,10 @@
  * View, Delete, Settings, Scripting, Categories) and an info ("looking glass")
  * icon in the last column. Most rows are fully "Off" for a given role.
  *
- * We add a single filter toggle in the table header (the empty cell above the
- * looking-glass column). Clicking it hides every row that is entirely off —
+ * We add a single filter toggle in the shared EVA Buddy toolbar above the
+ * table (falling back to the empty header cell above the looking-glass column
+ * if the toolbar helper is unavailable). Clicking it hides every row that is
+ * entirely off —
  * a row survives only if at least one permission column has a real value.
  * "Off", a dash ("-"), and empty all count as off; "On" / a scope name
  * ("Financial", …) count as on.
@@ -126,9 +128,18 @@
     const table = findTable();
     if (!table) return;
     ensureButton(table);
-    // Stand down while a cross-environment compare is active — that feature
-    // controls row visibility (its own "only differences" toggle).
-    if (EB._cmpActive) return;
+    // Stand down while a compare is active — that feature controls row
+    // visibility (its own "only differences" toggle). Release any rows we
+    // hid, otherwise a row that's fully off HERE but differs on the other
+    // side would stay invisible while still being counted as a difference.
+    // filterActive is kept, so the filter resumes when the compare exits.
+    if (EB._cmpActive) {
+      document.querySelectorAll("." + HIDDEN_CLASS).forEach((tr) => {
+        tr.classList.remove(HIDDEN_CLASS);
+        tr.style.display = "";
+      });
+      return;
+    }
     // Re-apply on every tick so EVA re-renders (sorting, edits) don't strand
     // hidden rows or reveal ones that should stay hidden.
     if (filterActive) applyFilter(table);

@@ -5,7 +5,7 @@
  * Each role page stashes its own functionality matrix into chrome.storage.local
  * (an env's page can only be read by a tab in that env — auth is per-origin;
  * the extension's own storage is shared across its tabs). The compare target is
- * identified by the URL you paste — its (environment, role id) — and the diff
+ * identified by the URL you paste — its (hostname, role id) — and the diff
  * is by functionality NAME, so the two roles' Codes needn't relate. We float a
  * small badge onto each cell that differs, showing the OTHER role's value in its
  * state colour. EVA's native dropdowns are left untouched and still editable.
@@ -21,7 +21,7 @@
 
   const PATH = /^\/people\/roles-rights\/\d+\/general-information/i;
   const OFF = new Set(["", "-", "Off"]);
-  const STORAGE_PREFIX = "eva-buddy:rolescope:";
+  const STORAGE_PREFIX = "eva-buddy:rolescope:v2:";
   // The four permission states and their colours (sampled from EVA's own UI).
   const STATE_COLORS = { Off: "#B4B2A9", On: "#639922", Elevated: "#EF9F27", Verification: "#7F77DD" };
   const ENV_COLORS = { test: "#16a34a", acc: "#f97316", prod: "#dc2626" };
@@ -58,7 +58,14 @@
     const fc = row.children[0] && row.children[0].querySelector(".flex.flex-col");
     return fc && fc.children[0] ? (fc.children[0].textContent || "").trim() : "";
   };
-  const cellValue = (cell) => (cell.textContent || "").replace(/\s+/g, " ").trim();
+  const cellValue = (cell) => {
+    if (!cell) return "";
+    const copy = cell.cloneNode(true);
+    copy.querySelectorAll(".eva-cmp-badge").forEach((badge) => badge.remove());
+    return (copy.textContent || "").replace(/\s+/g, " ").trim();
+  };
+  const scopeKey = (host, roleId) => STORAGE_PREFIX + host.toLowerCase() + ":" + roleId;
+  const currentScopeKey = () => scopeKey(location.hostname, roleIdFromUrl(location.pathname));
   const normState = (v) => (OFF.has(v) ? "Off" : v);
 
   const readMatrix = (table) => {
@@ -76,7 +83,7 @@
     return { headers, matrix };
   };
 
-  // Role identity from the General details card. Code is the cross-env key.
+  // Role labels from the General details card; storage identity uses hostname + role ID.
   const labelValue = (label) => {
     const lab = Array.from(document.querySelectorAll("*")).find(
       (e) => e.children.length === 0 && (e.textContent || "").trim() === label
@@ -104,14 +111,16 @@
     const { headers, matrix } = readMatrix(table);
     const names = Object.keys(matrix);
     if (!names.length) return;
-    const sig = code + "|" + names.length + "|" + JSON.stringify(matrix).length;
+    const sig = currentScopeKey() + "|" + JSON.stringify(matrix);
     if (sig === lastStashSig) return;
     lastStashSig = sig;
-    const key = STORAGE_PREFIX + code;
+    const key = currentScopeKey();
     try {
       chrome.storage.local.get(key).then((got) => {
         const cur = (got && got[key]) || {};
         const envData = cur[EB.env.key] || { matrix: {} };
+        envData.host = location.hostname;
+        envData.code = code;
         Object.assign(envData.matrix, matrix); // accumulate across pages
         envData.role = roleName();
         envData.roleId = roleIdFromUrl(location.pathname) || envData.roleId || null;
@@ -199,12 +208,14 @@
 
   const stashFull = (code, full) =>
     new Promise((resolve) => {
-      const key = STORAGE_PREFIX + code;
+      const key = currentScopeKey();
       try {
         chrome.storage.local.get(key).then((got) => {
           const cur = (got && got[key]) || {};
           const envData = cur[EB.env.key] || { matrix: {} };
-          Object.assign(envData.matrix, full);
+          envData.host = location.hostname;
+          envData.code = code;
+          envData.matrix = full;
           envData.role = roleName();
           envData.roleId = roleIdFromUrl(location.pathname) || envData.roleId || null;
           const t = findTable();
@@ -241,7 +252,7 @@
   // -----------------------------------------------------------
   // Compare state + overlay rendering
   // -----------------------------------------------------------
-  const compare = { active: false, thisRole: "", otherEnv: null, otherMatrix: null, otherRole: null, onlyDiff: true, diffCount: 0 };
+  const compare = { active: false, roleId: null, thisRole: "", otherEnv: null, otherMatrix: null, otherRole: null, onlyDiff: true, diffCount: 0 };
 
   const clearOverlays = () => {
     document.querySelectorAll(".eva-cmp-badge").forEach((e) => e.remove());
@@ -352,6 +363,8 @@
 
   const exitCompare = () => {
     compare.active = false;
+    compare.roleId = null;
+    compare.thisRole = "";
     compare.otherMatrix = null;
     EB._cmpActive = false; // let roles-rights.js resume its own filter
     clearOverlays();
@@ -370,9 +383,9 @@
   const envFromUrl = (url) => {
     try {
       const h = new URL(url.trim()).hostname;
-      if (/\.test\./i.test(h)) return "test";
-      if (/\.acc\./i.test(h)) return "acc";
-      if (/\.prod\./i.test(h)) return "prod";
+      if (/\.test\.eva-online\.cloud$/i.test(h)) return "test";
+      if (/\.acc\.eva-online\.cloud$/i.test(h)) return "acc";
+      if (/\.prod\.eva-online\.cloud$/i.test(h)) return "prod";
     } catch (_) {}
     return null;
   };
@@ -381,37 +394,12 @@
     return m ? m[1] : null;
   };
 
-  const readStored = (code, env) =>
-    new Promise((resolve) => {
-      try {
-        chrome.storage.local.get(STORAGE_PREFIX + code).then((got) => {
-          const cur = (got && got[STORAGE_PREFIX + code]) || {};
-          resolve(cur[env] || null);
-        });
-      } catch (_) { resolve(null); }
-    });
-
-  // Everything stashed by any env/tab — used to diagnose a failed lookup.
-  const readAllScopes = () =>
-    new Promise((resolve) => {
-      try {
-        chrome.storage.local.get(null).then((all) => {
-          const rows = [];
-          Object.keys(all || {}).forEach((k) => {
-            if (k.indexOf(STORAGE_PREFIX) !== 0) return;
-            const code = k.slice(STORAGE_PREFIX.length);
-            const v = all[k] || {};
-            Object.keys(v).forEach((env) => {
-              const m = v[env] && v[env].matrix;
-              if (m && Object.keys(m).length) {
-                rows.push({ code, env, role: v[env].role || "", roleId: v[env].roleId || null, count: Object.keys(m).length });
-              }
-            });
-          });
-          resolve(rows);
-        });
-      } catch (_) { resolve([]); }
-    });
+  const readStored = async (key, env) => {
+    try {
+      const got = await chrome.storage.local.get(key);
+      return (got[key] || {})[env] || null;
+    } catch (_) { return null; }
+  };
 
   const openDialog = () => {
     const old = document.getElementById("eva-cmp-modal");
@@ -468,7 +456,7 @@
     const capBtn = $(".eva-cmp-captureall");
     const refreshThis = async () => {
       const total = (parseRange() || {}).total;
-      const stored = code ? await readStored(code, EB.env.key) : null;
+      const stored = code ? await readStored(currentScopeKey(), EB.env.key) : null;
       const have = stored && stored.matrix ? Object.keys(stored.matrix).length : myCount;
       thisCount.textContent = total ? have + " of " + total : have + " loaded";
       capBtn.style.display = total && have >= total ? "none" : "";
@@ -486,7 +474,9 @@
 
     const myId = roleIdFromUrl(location.pathname);
 
+    let evaluation = 0;
     const evaluate = async () => {
+      const generation = ++evaluation;
       resolved = null;
       goBtn.disabled = true;
       const url = $(".eva-cmp-url").value;
@@ -495,52 +485,33 @@
         statusEl.className = "eva-cmp-status";
         return;
       }
-      const env = envFromUrl(url);
-      if (!env) { statusEl.textContent = "Not an EVA URL."; statusEl.className = "eva-cmp-status err"; return; }
-      const pastedId = roleIdFromUrl(url);
-      // Comparing a role against itself makes no sense.
-      if (env === EB.env.key && pastedId && myId && String(pastedId) === String(myId)) {
+      let target;
+      try { target = new URL(url.trim()); } catch (_) {}
+      const env = target && envFromUrl(target.href);
+      const pastedId = target && roleIdFromUrl(target.pathname);
+      if (!target || !/^https?:$/.test(target.protocol) ||
+          !/\.(test|acc|prod)\.eva-online\.cloud$/i.test(target.hostname) || !env || !pastedId) {
+        statusEl.textContent = "Paste a complete EVA role URL.";
+        statusEl.className = "eva-cmp-status err";
+        return;
+      }
+      const key = scopeKey(target.hostname, pastedId);
+      if (key === currentScopeKey()) {
         statusEl.textContent = "That's the role you're already looking at — pick a different one.";
         statusEl.className = "eva-cmp-status err";
         return;
       }
-      // Identify the target from the pasted URL's (env, role id). The current
-      // role is excluded so a same-env compare never picks itself. Comparison
-      // is by functionality name, so the roles' Codes needn't relate.
-      const all = await readAllScopes();
-      const isSelf = (r) =>
-        r.env === EB.env.key && ((myId && String(r.roleId) === String(myId)) || (code && r.code === code));
-      const pool = all.filter((r) => r.env === env && r.count > 0 && !isSelf(r));
-      if (pool.length === 0) {
-        const where = env === EB.env.key ? "this environment" : ("the " + env + " environment");
-        statusEl.innerHTML = dot(env) + "Nothing captured for that role in " + where +
-          " yet. Open it (signed in), press <em>Capture all</em>, then come back.";
-        statusEl.className = "eva-cmp-status warn";
-        return;
-      }
-      let pick = pastedId ? pool.find((r) => r.roleId && String(r.roleId) === String(pastedId)) : null;
-      // Cross-env same role captured before role ids were stored → match by name.
-      if (!pick && env !== EB.env.key) {
-        pick = pool.find((r) => (r.role || "").toLowerCase() === (roleName() || "").toLowerCase());
-      }
-      // A single captured entry and no role id in the URL → use it.
-      if (!pick && !pastedId && pool.length === 1) pick = pool[0];
-      if (!pick) {
-        statusEl.innerHTML = dot(env) + "Couldn't match that URL to a captured role. Open it and press " +
-          "<em>Capture all</em> first.";
-        statusEl.className = "eva-cmp-status warn";
-        return;
-      }
-      const data = await readStored(pick.code, env);
+      const data = await readStored(key, env);
+      if (generation !== evaluation) return;
       if (!data || !data.matrix) {
-        statusEl.textContent = "Couldn't load that role's data.";
+        statusEl.textContent = "Open that exact role and press Capture all first.";
         statusEl.className = "eva-cmp-status err";
         return;
       }
-      resolved = { env, data, role: data.role || pick.role || "", code: pick.code };
+      resolved = { env, data, role: data.role || "", code: data.code || "" };
       const n = Object.keys(data.matrix).length;
       statusEl.innerHTML = dot(env) + "<strong>" + env + "</strong> · " +
-        escapeHtml(resolved.role || "(unnamed)") + " · " + escapeHtml(pick.code) + " · " + n + " captured";
+        escapeHtml(resolved.role || "(unnamed)") + " · " + escapeHtml(resolved.code) + " · " + n + " captured";
       statusEl.className = "eva-cmp-status ok";
       goBtn.disabled = false;
     };
@@ -550,6 +521,7 @@
     goBtn.addEventListener("click", () => {
       if (!resolved) return;
       compare.active = true;
+      compare.roleId = myId; // the role this compare belongs to
       compare.thisRole = roleName();
       compare.otherEnv = resolved.env;
       compare.otherRole = resolved.role || "";
@@ -577,7 +549,7 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "eva-cmp-btn";
-    btn.title = "EVA Buddy: compare this role across environments";
+    btn.title = "EVA Buddy: compare this role against another — same or different environment";
     btn.innerHTML = SWAP_SVG;
     btn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -600,6 +572,13 @@
     const table = findTable();
     if (!table) return;
     ensureCompareButton(table);
+    // If the page switched to a DIFFERENT role while still matching PATH,
+    // the active compare belongs to the old role — drop it rather than
+    // overlaying stale badges onto the wrong table.
+    if (compare.active && compare.roleId &&
+        roleIdFromUrl(location.pathname) !== compare.roleId) {
+      exitCompare();
+    }
     // Stash on a slower cadence than the 1s tick.
     if (stashCounter++ % 2 === 0) stashMatrix(table);
     if (compare.active) {

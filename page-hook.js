@@ -80,17 +80,9 @@
   function collectHeadersFromArg(arg) {
     var out = {};
     try {
-      if (arg && arg.headers && typeof arg.headers.forEach === "function") {
-        arg.headers.forEach(function (v, k) { out[k] = v; });
-      } else if (arg && typeof arg === "object") {
-        if (arg instanceof Headers || (arg.constructor && arg.constructor.name === "Headers")) {
-          arg.forEach(function (v, k) { out[k] = v; });
-        } else {
-          for (var k in arg) {
-            if (Object.prototype.hasOwnProperty.call(arg, k)) out[k] = arg[k];
-          }
-        }
-      }
+      new Headers(arg && arg.headers != null ? arg.headers : arg).forEach(function (v, k) {
+        out[k] = v;
+      });
     } catch (_) {}
     return out;
   }
@@ -119,7 +111,7 @@
         }
         if (init && init.headers) {
           var hi = collectHeadersFromArg({ headers: init.headers });
-          for (var ki in hi) headers[ki] = hi[ki];
+          headers = hi;
         }
         if (init && typeof init.body === "string") {
           // Simple shape: fetch(url, { body: "…json…" })
